@@ -32,6 +32,8 @@ import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl, minimumBy)
+import Data.List (List(..))
+import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -44,8 +46,11 @@ import Data.Tuple (Tuple(..))
 -- | are on a cycle or downstream of one.
 type Placing node = { placed :: Array node, left :: Array node }
 
+-- | `placed` is newest first, so placing costs only the node's own edges;
+-- | `count` is its length.
 type State node p =
-  { placed :: Array node
+  { placed :: List node
+  , count :: Int
   , done :: Set node
   , waiting :: Map node Int
   , ready :: Set (Tuple p node)
@@ -71,7 +76,7 @@ placingBy priority nodes edges =
     start = begin priority nodes edges
     state = run priority start.graph start.state
   in
-    { placed: state.placed, left: unplaced start.graph state }
+    { placed: inOrder state, left: unplaced start.graph state }
 
 -- | A topological order of every node. Where the nodes left all wait on a
 -- | cycle, the least of them by `priority node 0` is placed anyway (the
@@ -94,7 +99,7 @@ orderBy priority nodes edges = go start.state
       settled = run priority start.graph state
     in
       case minimumBy (comparing \node -> Tuple (priority node 0) node) (unplaced start.graph settled) of
-        Nothing -> settled.placed
+        Nothing -> inOrder settled
         Just stuck -> go (place priority start.graph stuck settled { waiting = Map.delete stuck settled.waiting })
 
 -- | A topological order of every node, or nothing where there is a cycle.
@@ -125,7 +130,8 @@ begin
 begin priority given edges =
   { graph: { nodes, onward }
   , state:
-      { placed: []
+      { placed: Nil
+      , count: 0
       , done: Set.empty
       , waiting
       , ready: Set.fromFoldable (Array.mapMaybe readyAtFirst nodes)
@@ -149,10 +155,10 @@ run priority graph state = case Set.findMin state.ready of
 place :: forall node p. Ord node => Ord p => (node -> Int -> p) -> Graph node -> node -> State node p -> State node p
 place priority graph node state =
   foldl release
-    (state { placed = Array.snoc state.placed node, done = Set.insert node state.done })
+    (state { placed = Cons node state.placed, count = state.count + 1, done = Set.insert node state.done })
     (fromMaybe [] (Map.lookup node graph.onward))
   where
-  released = Array.length state.placed + 1
+  released = state.count + 1
 
   release acc target
     | Set.member target acc.done = acc
@@ -160,6 +166,9 @@ place priority graph node state =
         Just 1 -> acc { waiting = Map.delete target acc.waiting, ready = Set.insert (Tuple (priority target released) target) acc.ready }
         Just count -> acc { waiting = Map.insert target (count - 1) acc.waiting }
         Nothing -> acc
+
+inOrder :: forall node p. State node p -> Array node
+inOrder state = Array.reverse (List.toUnfoldable state.placed)
 
 unplaced :: forall node p. Ord node => Graph node -> State node p -> Array node
 unplaced graph state = Array.filter (\node -> not (Set.member node state.done)) graph.nodes
