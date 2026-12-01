@@ -147,9 +147,13 @@ begin priority given edges =
 
 -- | Place the least ready node, again and again, until none is ready.
 run :: forall node p. Ord node => Ord p => (node -> Int -> p) -> Graph node -> State node p -> State node p
-run priority graph state = case Set.findMin state.ready of
-  Nothing -> state
-  Just next@(Tuple _ node) -> run priority graph (place priority graph node state { ready = Set.delete next state.ready })
+run priority graph = go
+  where
+  -- a local loop: a constrained top-level function is not made a loop by
+  -- the compiler, and a long chain would overflow the stack
+  go state = case Set.findMin state.ready of
+    Nothing -> state
+    Just next@(Tuple _ node) -> go (place priority graph node state { ready = Set.delete next state.ready })
 
 -- | Place one node, and make ready each node it was the last to wait on.
 place :: forall node p. Ord node => Ord p => (node -> Int -> p) -> Graph node -> node -> State node p -> State node p

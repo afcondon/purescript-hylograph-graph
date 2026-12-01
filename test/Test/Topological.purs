@@ -90,6 +90,10 @@ testTopological = do
   assertEq "loops and outside edges are ignored" (Just [ "x", "y" ]) (orderStrictBy (\_ _ -> unit) [ "x", "y" ] [ Tuple "x" "x", Tuple "x" "y", Tuple "q" "x", Tuple "y" "q" ])
   assertEq "a node listed twice is placed once" [ "x", "y" ] (orderBy (\_ _ -> unit) [ "y", "x", "y" ] [ Tuple "x" "y" ])
 
+  let long = Array.range 1 100000
+  let longEdges = Array.zip long (Array.drop 1 long)
+  assertEq "a chain of 100,000 does not overflow the stack" (Just long) (orderStrictBy (\_ _ -> unit) (Array.reverse long) longEdges)
+
   log "Cycles:"
   let cyclic = [ Tuple "s" "p", Tuple "p" "q", Tuple "q" "p", Tuple "q" "t" ]
   let cyclicNodes = [ "s", "p", "q", "t", "u" ]
