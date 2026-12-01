@@ -16,6 +16,7 @@ import Effect.Console (log)
 import Test.Algorithms (testAlgorithms)
 import Test.InducedTree (testInducedTree)
 import Test.Matching (testMatching)
+import Test.Topological (testTopological)
 import Test.Pathfinding (testPathfinding)
 
 -- Simple test utilities
@@ -80,6 +81,7 @@ main = do
   log "=== Induced Tree Tests ==="
   testInducedTree
   testMatching
+  testTopological
   log ""
   log "=== All tests completed ==="
 
