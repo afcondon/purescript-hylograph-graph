@@ -405,54 +405,50 @@ hasCycle graph = case findCycle graph of
 -- |
 -- | Returns the nodes forming the cycle (in order).
 findCycle :: forall node. Ord node => SimpleGraph node -> Maybe (Array node)
-findCycle graph =
-  let
-    -- DFS state: white = unvisited, gray = in stack, black = done
-    initialState = { white: Set.fromFoldable graph.nodes, gray: Set.empty, black: Set.empty, path: [], cycle: Nothing }
-
-    result = foldl (\state node ->
-      case state.cycle of
-        Just _ -> state  -- Already found a cycle
-        Nothing ->
-          if Set.member node state.white
-          then dfs state node
-          else state
-    ) initialState graph.nodes
-  in result.cycle
+findCycle graph = (foldl fromRoot initial graph.nodes).cycle
   where
-  dfs state node
-    | isJust state.cycle = state  -- Already found a cycle, stop exploring
-    | Set.member node state.gray =
-        -- Found a back edge - we have a cycle!
-        -- Extract the cycle from path
-        let cycleStart = Array.findIndex (_ == node) state.path
-        in case cycleStart of
-             Just idx -> state { cycle = Just (Array.drop idx state.path <> [node]) }
-             Nothing -> state { cycle = Just [node] }
-    | Set.member node state.black = state  -- Already fully processed
-    | otherwise =
-        let
-          -- Move from white to gray
-          state' = state
-            { white = Set.delete node state.white
-            , gray = Set.insert node state.gray
-            , path = Array.snoc state.path node
+  -- Gray is on the current path; black is finished. `path` is the current
+  -- path, latest first.
+  initial = { gray: Set.empty, black: Set.empty, path: List.Nil, cycle: Nothing }
+
+  neighborsOf :: node -> List node
+  neighborsOf node = case Map.lookup node graph.edges of
+    Nothing -> List.Nil
+    Just targets -> Set.toUnfoldable targets
+
+  enter state node = state { gray = Set.insert node state.gray, path = List.Cons node state.path }
+
+  fromRoot state root =
+    if isJust state.cycle || Set.member root state.black then state
+    else walk (enter state root) (List.singleton { node: root, rest: neighborsOf root })
+
+  -- The depth-first walk with its frames in a list, not on the machine's
+  -- stack, so that a long path costs memory and not stack.
+  walk state frames = case frames of
+    List.Nil -> state
+    List.Cons frame below -> case frame.rest of
+      List.Nil ->
+        walk
+          ( state
+              { gray = Set.delete frame.node state.gray
+              , black = Set.insert frame.node state.black
+              , path = fromMaybe List.Nil (List.tail state.path)
+              }
+          )
+          below
+      List.Cons next others ->
+        if Set.member next state.gray then
+          -- A back edge: the cycle is the path from `next` round to `next`.
+          state
+            { cycle = Just
+                (Array.cons next (Array.reverse (Array.fromFoldable (List.takeWhile (_ /= next) state.path))) <> [ next ])
             }
-          -- Visit all neighbors
-          neighbors = case Map.lookup node graph.edges of
-            Nothing -> []
-            Just targets -> Set.toUnfoldable targets
-          state'' = foldl dfs state' neighbors
-        in
-          case state''.cycle of
-            Just _ -> state''  -- Cycle found, propagate up
-            Nothing ->
-              -- Move from gray to black, remove from path
-              state''
-                { gray = Set.delete node state''.gray
-                , black = Set.insert node state''.black
-                , path = fromMaybe [] (Array.init state''.path)
-                }
+        else if Set.member next state.black then
+          walk state (List.Cons { node: frame.node, rest: others } below)
+        else
+          walk (enter state next)
+            (List.Cons { node: next, rest: neighborsOf next } (List.Cons { node: frame.node, rest: others } below))
+
 
 -- | Check if graph is a DAG (Directed Acyclic Graph)
 isDAG :: forall node. Ord node => SimpleGraph node -> Boolean
@@ -468,33 +464,38 @@ isDAG = not <<< hasCycle
 -- | in a single O(V+E) pass. Useful for layout engines that need to
 -- | temporarily reverse or remove cycles.
 findBackEdges :: forall node. Ord node => SimpleGraph node -> Set (Tuple node node)
-findBackEdges graph =
-  let
-    initial = { white: Set.fromFoldable graph.nodes, gray: Set.empty, black: Set.empty, backEdges: Set.empty }
-    result = foldl (\state node ->
-      if Set.member node state.white then dfsClassify state node
-      else state
-    ) initial graph.nodes
-  in result.backEdges
+findBackEdges graph = (foldl fromRoot initial graph.nodes).backEdges
   where
-  dfsClassify state node =
-    let
-      state' = state
-        { white = Set.delete node state.white
-        , gray = Set.insert node state.gray
-        }
-      targets = case Map.lookup node graph.edges of
-        Nothing -> []
-        Just ts -> Set.toUnfoldable ts
-      state'' = foldl (\st target ->
-        if Set.member target st.gray then
-          st { backEdges = Set.insert (Tuple node target) st.backEdges }
-        else if Set.member target st.white then
-          dfsClassify st target
-        else st
-      ) state' targets
-    in
-      state'' { gray = Set.delete node state''.gray, black = Set.insert node state''.black }
+  initial = { white: Set.fromFoldable graph.nodes, gray: Set.empty, backEdges: Set.empty }
+
+  targetsOf :: node -> List node
+  targetsOf node = case Map.lookup node graph.edges of
+    Nothing -> List.Nil
+    Just targets -> Set.toUnfoldable targets
+
+  enter state node = state { white = Set.delete node state.white, gray = Set.insert node state.gray }
+
+  fromRoot state root =
+    if Set.member root state.white then walk (enter state root) (List.singleton { node: root, rest: targetsOf root })
+    else state
+
+  -- The depth-first walk with its frames in a list, not on the machine's
+  -- stack. A node neither white nor gray is finished (or was never a node
+  -- of the graph) and is passed over.
+  walk state frames = case frames of
+    List.Nil -> state
+    List.Cons frame below -> case frame.rest of
+      List.Nil -> walk (state { gray = Set.delete frame.node state.gray }) below
+      List.Cons target others ->
+        let
+          waiting = List.Cons { node: frame.node, rest: others } below
+        in
+          if Set.member target state.gray then
+            walk (state { backEdges = Set.insert (Tuple frame.node target) state.backEdges }) waiting
+          else if Set.member target state.white then
+            walk (enter state target) (List.Cons { node: target, rest: targetsOf target } waiting)
+          else walk state waiting
+
 
 -- =============================================================================
 -- || Connected Components
@@ -686,97 +687,90 @@ toNumber = Int.toNumber
 -- | Each component is a set of nodes that are mutually reachable.
 stronglyConnectedComponents :: forall node. Ord node => SimpleGraph node -> Array (Set node)
 stronglyConnectedComponents graph =
-  let
-    initialState =
-      { index: 0
-      , stack: []
-      , onStack: Set.empty
-      , indices: Map.empty
-      , lowlinks: Map.empty
-      , sccs: []
-      }
-
-    result = foldl (\state node ->
-      if Map.member node state.indices
-      then state
-      else tarjanDFS state node
-    ) initialState graph.nodes
-  in result.sccs
+  Array.reverse (Array.fromFoldable (foldl fromRoot initialState graph.nodes).sccs)
   where
-  tarjanDFS :: TarjanState node -> node -> TarjanState node
-  tarjanDFS state v =
-    let
-      -- Set the depth index and lowlink for v
-      state' = state
-        { index = state.index + 1
-        , stack = Array.cons v state.stack
-        , onStack = Set.insert v state.onStack
-        , indices = Map.insert v state.index state.indices
-        , lowlinks = Map.insert v state.index state.lowlinks
-        }
+  initialState :: TarjanState node
+  initialState =
+    { index: 0
+    , stack: List.Nil
+    , onStack: Set.empty
+    , indices: Map.empty
+    , lowlinks: Map.empty
+    , sccs: List.Nil
+    }
 
-      -- Get successors of v
-      successors = case Map.lookup v graph.edges of
-        Nothing -> []
-        Just targets -> Set.toUnfoldable targets :: Array node
+  successorsOf :: node -> List node
+  successorsOf v = case Map.lookup v graph.edges of
+    Nothing -> List.Nil
+    Just targets -> Set.toUnfoldable targets
 
-      -- Process all successors
-      state'' = foldl (processSuccessor v) state' successors
+  lowlinkOf :: TarjanState node -> node -> Int
+  lowlinkOf state v = fromMaybe 0 (Map.lookup v state.lowlinks)
 
-      -- Get v's lowlink
-      vLowlink = fromMaybe 0 $ Map.lookup v state''.lowlinks
-      vIndex = fromMaybe 0 $ Map.lookup v state''.indices
-    in
-      if vLowlink == vIndex
-      then popSCC state'' v
-      else state''
+  lower :: node -> Int -> TarjanState node -> TarjanState node
+  lower v candidate state = state { lowlinks = Map.insert v (min (lowlinkOf state v) candidate) state.lowlinks }
 
-  processSuccessor :: node -> TarjanState node -> node -> TarjanState node
-  processSuccessor v state w =
-    case Map.lookup w state.indices of
-      Nothing ->
-        -- w has not been visited; recurse
-        let state' = tarjanDFS state w
-            wLowlink = fromMaybe 0 $ Map.lookup w state'.lowlinks
-            vLowlink = fromMaybe 0 $ Map.lookup v state'.lowlinks
-        in state' { lowlinks = Map.insert v (min vLowlink wLowlink) state'.lowlinks }
-      Just wIndex ->
-        -- w is already visited
-        if Set.member w state.onStack
-        then
-          -- w is on stack, so it's in the current SCC
-          let vLowlink = fromMaybe 0 $ Map.lookup v state.lowlinks
-          in state { lowlinks = Map.insert v (min vLowlink wIndex) state.lowlinks }
-        else state
+  -- Give v its index and put it on Tarjan's stack.
+  enter :: TarjanState node -> node -> TarjanState node
+  enter state v = state
+    { index = state.index + 1
+    , stack = List.Cons v state.stack
+    , onStack = Set.insert v state.onStack
+    , indices = Map.insert v state.index state.indices
+    , lowlinks = Map.insert v state.index state.lowlinks
+    }
 
+  fromRoot :: TarjanState node -> node -> TarjanState node
+  fromRoot state root =
+    if Map.member root state.indices then state
+    else walk (enter state root) (List.singleton { node: root, rest: successorsOf root })
+
+  -- The depth-first walk, with the frames it would have had on the
+  -- machine's stack held in a list instead, so that a long path costs
+  -- memory and not stack.
+  walk :: TarjanState node -> List { node :: node, rest :: List node } -> TarjanState node
+  walk state frames = case frames of
+    List.Nil -> state
+    List.Cons frame below -> case frame.rest of
+      List.Nil ->
+        let
+          lowlink = lowlinkOf state frame.node
+          closed =
+            if lowlink == fromMaybe 0 (Map.lookup frame.node state.indices) then popSCC state frame.node
+            else state
+        in
+          case below of
+            List.Nil -> closed
+            List.Cons parent _ -> walk (lower parent.node lowlink closed) below
+      List.Cons w ws ->
+        let
+          waiting = List.Cons { node: frame.node, rest: ws } below
+        in
+          case Map.lookup w state.indices of
+            Nothing -> walk (enter state w) (List.Cons { node: w, rest: successorsOf w } waiting)
+            Just wIndex ->
+              if Set.member w state.onStack then walk (lower frame.node wIndex state) waiting
+              else walk state waiting
+
+  -- Pop Tarjan's stack down to and including v: that is one component.
   popSCC :: TarjanState node -> node -> TarjanState node
-  popSCC state v =
-    let
-      -- Pop nodes until we get to v
-      result = popUntil state.stack v Set.empty
-    in state
-         { stack = result.remaining
-         , onStack = foldl (flip Set.delete) state.onStack (Set.toUnfoldable result.scc :: Array node)
-         , sccs = Array.snoc state.sccs result.scc
-         }
-
-  popUntil :: Array node -> node -> Set node -> { scc :: Set node, remaining :: Array node }
-  popUntil stack target acc =
-    case Array.uncons stack of
-      Nothing -> { scc: acc, remaining: [] }
-      Just { head, tail } ->
-        let acc' = Set.insert head acc
-        in if head == target
-           then { scc: acc', remaining: tail }
-           else popUntil tail target acc'
+  popSCC state v = pop state.stack Set.empty state.onStack
+    where
+    -- A loop, not `Data.List.span`, which recurses once per element.
+    pop stack members onStack = case stack of
+      List.Nil -> state { stack = List.Nil, onStack = onStack, sccs = List.Cons members state.sccs }
+      List.Cons top below ->
+        if top == v then
+          state { stack = below, onStack = Set.delete top onStack, sccs = List.Cons (Set.insert top members) state.sccs }
+        else pop below (Set.insert top members) (Set.delete top onStack)
 
 type TarjanState node =
   { index :: Int
-  , stack :: Array node
+  , stack :: List node
   , onStack :: Set node
   , indices :: Map node Int
   , lowlinks :: Map node Int
-  , sccs :: Array (Set node)
+  , sccs :: List (Set node)
   }
 
 -- | Check if a graph is a single SCC (strongly connected)

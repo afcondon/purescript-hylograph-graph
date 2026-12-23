@@ -26,6 +26,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl)
+import Data.List (List(..))
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -66,7 +67,20 @@ empty = WeightedDigraph
 -- | This is the primary constructor. Nodes are inferred from edges.
 -- | For isolated nodes (no edges), use `addEdge` or extend this API.
 fromEdges :: forall node weight. Ord node => Array (WeightedEdge node weight) -> WeightedDigraph node weight
-fromEdges edgeArray = foldl (\g e -> addEdge e.source e.target e.weight g) empty edgeArray
+fromEdges edgeArray = WeightedDigraph
+  { nodeSet: foldl (\found edge -> Set.insert edge.source (Set.insert edge.target found)) Set.empty edgeArray
+  , edgeList: edgeArray
+  , forward: inOrder (foldl (\found edge -> gather edge.source { target: edge.target, weight: edge.weight } found) Map.empty edgeArray)
+  , reverse: inOrder (foldl (\found edge -> gather edge.target { source: edge.source, weight: edge.weight } found) Map.empty edgeArray)
+  }
+  where
+  -- Gathered latest first, then turned to the order the edges came in:
+  -- adding to the end of an array once per edge would copy it every time.
+  gather :: forall entry. node -> entry -> Map node (List entry) -> Map node (List entry)
+  gather key entry = Map.alter (Just <<< Cons entry <<< fromMaybe Nil) key
+
+  inOrder :: forall entry. Map node (List entry) -> Map node (Array entry)
+  inOrder = map (Array.reverse <<< Array.fromFoldable)
 
 -- | Add an edge to the graph.
 -- |

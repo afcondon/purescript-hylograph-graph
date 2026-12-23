@@ -32,6 +32,8 @@ import Data.Foldable (foldl)
 import Data.Graph.Algorithms (findCycle)
 import Data.Graph.Weighted (WeightedDigraph, WeightedEdge)
 import Data.Graph.Weighted as WG
+import Data.List (List(..))
+import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -120,46 +122,34 @@ edgeCount (DAG g) = WG.edgeCount g
 -- | Since we've validated acyclicity, this always succeeds.
 topologicalSort :: forall node weight. Ord node => DAG node weight -> Array node
 topologicalSort dag@(DAG g) =
-  let
-    -- Start with all source nodes
-    initialQueue = sources dag
+  Array.reverse (Array.fromFoldable (go Nil (List.fromFoldable (sources dag)) Nil initialInDegrees))
+  where
+  initialInDegrees = foldl (\acc n -> Map.insert n (Array.length $ WG.incoming n g) acc) Map.empty (WG.nodes g)
 
-    -- Track in-degrees
-    initialInDegrees = foldl (\acc n ->
-      Map.insert n (Array.length $ WG.incoming n g) acc
-    ) Map.empty (WG.nodes g)
-
-    -- Kahn's algorithm
-    go :: Array node -> Array node -> Map node Int -> Array node
-    go result queue inDegrees
-      | Array.null queue = result
-      | otherwise =
-          case Array.uncons queue of
-            Nothing -> result
-            Just { head: current, tail: rest } ->
+  -- Kahn's algorithm. The queue is two lists, the front in order and the
+  -- back latest first, and the result is built latest first: taking from
+  -- and adding to the ends of arrays would copy them at every node.
+  go :: List node -> List node -> List node -> Map node Int -> List node
+  go result front back inDegrees = case front of
+    Nil -> case back of
+      Nil -> result
+      _ -> go result (List.reverse back) Nil inDegrees
+    Cons current rest ->
+      let
+        released = foldl
+          ( \acc target ->
               let
-                -- Get targets of current node
-                targets = map _.target $ WG.outgoing current g
-
-                -- Decrement in-degrees and collect newly ready nodes
-                { newInDegrees, newReady } = foldl
-                  (\acc target ->
-                    let
-                      oldDeg = fromMaybe 0 $ Map.lookup target acc.newInDegrees
-                      newDeg = oldDeg - 1
-                    in
-                      { newInDegrees: Map.insert target newDeg acc.newInDegrees
-                      , newReady: if newDeg == 0
-                                  then Array.snoc acc.newReady target
-                                  else acc.newReady
-                      }
-                  )
-                  { newInDegrees: inDegrees, newReady: [] }
-                  targets
+                newDeg = fromMaybe 0 (Map.lookup target acc.inDegrees) - 1
               in
-                go (Array.snoc result current) (rest <> newReady) newInDegrees
-  in
-    go [] initialQueue initialInDegrees
+                { inDegrees: Map.insert target newDeg acc.inDegrees
+                , back: if newDeg == 0 then Cons target acc.back else acc.back
+                }
+          )
+          { inDegrees, back }
+          (map _.target $ WG.outgoing current g)
+      in
+        go (Cons current result) rest released.back released.inDegrees
+
 
 -- | Compute depth (distance from sources) for each node using BFS.
 -- |

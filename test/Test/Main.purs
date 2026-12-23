@@ -18,6 +18,7 @@ import Test.InducedTree (testInducedTree)
 import Test.Matching (testMatching)
 import Test.Topological (testTopological)
 import Test.Pathfinding (testPathfinding)
+import Test.StackSafe (testStackSafe)
 
 -- Simple test utilities
 assert :: String -> Boolean -> Effect Unit
@@ -77,6 +78,7 @@ main = do
   log ""
   log "=== Pathfinding Tests ==="
   testPathfinding
+  testStackSafe
   log ""
   log "=== Induced Tree Tests ==="
   testInducedTree
